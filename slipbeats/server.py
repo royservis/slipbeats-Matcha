@@ -16,7 +16,8 @@ from urllib.parse import parse_qs, urlparse
 
 from .export import absolute_path, merge_into_rekordbox_xml, to_m3u8, to_rekordbox_xml
 from .indexer import Scanner, add_root, connect
-from .matcher import Library, parse_playlist_text, track_to_dict
+from .matcher import Library, auto_pick, parse_playlist_text, track_to_dict
+from .rekordbox import import_play_counts
 from .normalise import key
 from .spotify import Spotify, SpotifyError
 from .updater import UpdateError, Updater
@@ -54,6 +55,49 @@ class App:
         except Exception:
             self.settings = {}
         self.port = 8765
+        self.rb_state = {"running": False, "error": None}
+        self.maybe_refresh_plays()
+
+    # --- rekordbox play counts ----------------------------------------------
+    def save_settings(self):
+        self.settings_path.write_text(json.dumps(self.settings, indent=2))
+
+    def start_plays_import(self) -> bool:
+        path = (self.settings.get("rekordbox_collection") or "").strip()
+        if not path or self.rb_state["running"]:
+            return False
+        self.rb_state.update(running=True, error=None)
+
+        def run():
+            try:
+                res = import_play_counts(self.con, path, self.db_lock)
+                with self.db_lock:
+                    self.lib.reload()
+                    self.lib_loaded_at = time.time()
+                self.settings["rb_import"] = res
+                self.save_settings()
+            except Exception as e:
+                self.rb_state["error"] = str(e)
+            finally:
+                self.rb_state["running"] = False
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
+    def maybe_refresh_plays(self):
+        """Re-read play counts when the collection export on disk is newer than the last import."""
+        path = (self.settings.get("rekordbox_collection") or "").strip()
+        if not path:
+            return
+        try:
+            mtime = Path(path).expanduser().stat().st_mtime
+        except OSError:
+            return
+        if mtime != (self.settings.get("rb_import") or {}).get("mtime"):
+            self.start_plays_import()
+
+    def plays_status(self) -> dict:
+        return dict(path=self.settings.get("rekordbox_collection") or "", running=self.rb_state["running"],
+                    error=self.rb_state["error"], last=self.settings.get("rb_import"))
 
     # --- helpers -----------------------------------------------------------
     def roots(self) -> list[dict]:
@@ -150,7 +194,8 @@ def make_handler(app: App):
                     app.ensure_lib_fresh()
                     n = app.con.execute("SELECT COUNT(*) FROM tracks WHERE missing=0").fetchone()[0]
                     return self._json(dict(scan=app.scanner.status(), tracks=n, roots=app.roots(),
-                                           export_dir=str(app.export_dir), version=VERSION))
+                                           export_dir=str(app.export_dir), version=VERSION,
+                                           plays=app.plays_status()))
                 if p == "/api/update/status":
                     return self._json(app.updater.status())
                 if p == "/api/settings":
@@ -272,6 +317,7 @@ def make_handler(app: App):
                     started = app.scanner.start(full=bool(body.get("full")))
                     return self._json(dict(started=started, scan=app.scanner.status()))
                 if p == "/api/match":
+                    app.maybe_refresh_plays()
                     app.ensure_lib_fresh()
                     reqs = parse_playlist_text(body.get("text", ""))
                     if body.get("swap"):   # list was written "Title - Artist"
@@ -285,12 +331,15 @@ def make_handler(app: App):
                         res["request"]["type"] = r.get("type", "")
                         res["request"]["comment"] = r.get("comment", "")
                         res["preferred_track_id"] = app.preferred(r["artist"], r["title"])
+                        res["auto_pick"] = auto_pick(res, res["preferred_track_id"])
                         out.append(res)
                     return self._json(dict(results=out))
                 if p == "/api/match_one":
                     app.ensure_lib_fresh()
                     res = app.lib.match(body.get("artist", ""), body.get("title", ""), body.get("duration_ms"),
                                         limit=int(body.get("limit", 10)))
+                    res["preferred_track_id"] = app.preferred(body.get("artist", ""), body.get("title", ""))
+                    res["auto_pick"] = auto_pick(res, res["preferred_track_id"])
                     return self._json(res)
                 if p == "/api/choose":
                     app.remember_choice(body.get("artist", ""), body.get("title", ""), int(body["track_id"]))
@@ -334,13 +383,15 @@ def make_handler(app: App):
                             gf.write_text(to_m3u8(f"{name} - {g['name']}", [by_path[p] for p in g["paths"] if p in by_path]), encoding="utf-8")
                             written.append(str(gf))
                     if fmt in ("xml", "both"):
-                        merge_path = (body.get("merge_path") or "").strip()
-                        if merge_path:
-                            written.append(merge_into_rekordbox_xml(merge_path, name, items, groups or None))
-                        else:
-                            f = app.export_dir / f"{name}.xml"
-                            f.write_text(to_rekordbox_xml(name, items, groups or None), encoding="utf-8")
-                            written.append(str(f))
+                        # Always the same file, so rekordbox's "rekordbox xml" setting is pointed at it once
+                        # and every export shows up there. (Writing <name>.xml per export meant rekordbox
+                        # kept reading whichever file it was first pointed at.)
+                        merge_path = (body.get("merge_path") or "").strip() or str(app.export_dir / "Slipbeats.xml")
+                        coll = (app.settings.get("rekordbox_collection") or "").strip()
+                        if coll and Path(merge_path).expanduser().resolve() == Path(coll).expanduser().resolve():
+                            return self._json(dict(error="The rekordbox xml export target is your collection export "
+                                                         "(the play-count file). Pick a different file."), 400)
+                        written.append(merge_into_rekordbox_xml(merge_path, name, items, groups or None))
                     return self._json(dict(written=written, count=len(items), groups=[g["name"] for g in groups]))
                 if p == "/api/pick_folder":
                     # native macOS chooser via AppleScript; returns {"path": ...} or {"path": null} if cancelled
@@ -371,9 +422,26 @@ def make_handler(app: App):
                     return self._json(dict(path=str(base), parent=str(base.parent) if base.parent != base else None,
                                            dirs=subs, volumes=volumes, audio_files_here=n_audio))
                 if p == "/api/settings":
-                    app.settings.update({k: v for k, v in body.items()})
-                    app.settings_path.write_text(json.dumps(app.settings, indent=2))
+                    app.settings.update({k: v for k, v in body.items() if k not in ("rb_import", "rekordbox_collection")})
+                    app.save_settings()
                     return self._json(app.settings)
+                if p == "/api/rekordbox/collection":
+                    path = (body.get("path") or "").strip()
+                    if path and not Path(path).expanduser().is_file():
+                        return self._json(dict(error=f"File not found: {path}"), 400)
+                    app.settings["rekordbox_collection"] = path
+                    app.settings.pop("rb_import", None)
+                    app.save_settings()
+                    if path:
+                        app.start_plays_import()
+                    else:
+                        with app.db_lock:
+                            app.con.execute("DELETE FROM rb_plays"); app.con.commit()
+                            app.lib.reload(); app.lib_loaded_at = time.time()
+                    return self._json(app.plays_status())
+                if p == "/api/rekordbox/refresh":
+                    started = app.start_plays_import()
+                    return self._json(dict(started=started, **app.plays_status()))
                 if p == "/api/update/config":
                     app.updater.configure(body.get("repo", ""), body.get("token"))
                     return self._json(app.updater.status())

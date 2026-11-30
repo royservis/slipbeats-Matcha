@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS playlists (
 CREATE TABLE IF NOT EXISTS preferences (
   request_key TEXT PRIMARY KEY, track_id INTEGER, count INTEGER DEFAULT 1
 );
+-- rekordbox play counts, refreshed from a collection export (read-only copy)
+CREATE TABLE IF NOT EXISTS rb_plays (
+  track_id INTEGER PRIMARY KEY, plays INTEGER NOT NULL
+);
 """
 
 

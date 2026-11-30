@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import datetime as dt
 from pathlib import Path, PurePosixPath
-from urllib.parse import quote
 from xml.sax.saxutils import escape
+
+from . import VERSION
+from .rekordbox import from_location, nfc, to_location
 
 
 def absolute_path(root_path: str, export_path: str | None, rel_path: str) -> str:
@@ -34,12 +36,12 @@ def to_rekordbox_xml(name: str, items: list[dict], groups: list[dict] | None = N
     today = dt.date.today().isoformat()
     out = ['<?xml version="1.0" encoding="UTF-8"?>',
            '<DJ_PLAYLISTS Version="1.0.0">',
-           '  <PRODUCT Name="slipbeats" Version="0.1" Company="Slipbeats"/>',
+           f'  <PRODUCT Name="slipbeats" Version="{VERSION}" Company="Slipbeats"/>',
            f'  <COLLECTION Entries="{len(items)}">']
     id_by_path: dict[str, int] = {}
     for i, it in enumerate(items, start=1):
         id_by_path[it["path"]] = i
-        loc = "file://localhost" + quote(it["path"], safe="/()[]!,'=+$@;:-_.~")
+        loc = to_location(it["path"])
         secs = int(round((it.get("duration_ms") or 0) / 1000))
         attrs = {
             "TrackID": str(i), "Name": it.get("title", ""), "Artist": it.get("artist", ""),
@@ -86,13 +88,15 @@ def merge_into_rekordbox_xml(existing_path: str, name: str, items: list[dict], g
     Returns the path written."""
     import shutil
     import xml.etree.ElementTree as ET
-    from urllib.parse import unquote
 
     src = Path(existing_path).expanduser()
     if not src.exists() or src.stat().st_size < 50:
         src.parent.mkdir(parents=True, exist_ok=True)
         src.write_text(to_rekordbox_xml(name, items, groups), encoding="utf-8")
         return str(src)
+    if src.stat().st_size > 50_000_000:
+        raise ValueError(f"{src.name} is {src.stat().st_size // 1_000_000} MB — that looks like a whole-collection "
+                         "export. Exports merge into a small Slipbeats file instead; clear this setting.")
     shutil.copy2(src, src.with_suffix(src.suffix + ".bak"))
     tree = ET.parse(src)
     root = tree.getroot()
@@ -104,8 +108,7 @@ def merge_into_rekordbox_xml(existing_path: str, name: str, items: list[dict], g
     by_loc: dict[str, str] = {}
     max_id = 0
     for t in coll.findall("TRACK"):
-        loc = unquote(t.get("Location", "").replace("file://localhost", ""))
-        by_loc[loc] = t.get("TrackID", "0")
+        by_loc[from_location(t.get("Location", ""))] = t.get("TrackID", "0")
         try:
             max_id = max(max_id, int(t.get("TrackID", "0")))
         except ValueError:
@@ -113,8 +116,8 @@ def merge_into_rekordbox_xml(existing_path: str, name: str, items: list[dict], g
     today = dt.date.today().isoformat()
     id_by_path: dict[str, str] = {}
     for it in items:
-        if it["path"] in by_loc:
-            id_by_path[it["path"]] = by_loc[it["path"]]
+        if nfc(it["path"]) in by_loc:
+            id_by_path[it["path"]] = by_loc[nfc(it["path"])]
             continue
         max_id += 1
         secs = int(round((it.get("duration_ms") or 0) / 1000))
@@ -125,10 +128,10 @@ def merge_into_rekordbox_xml(existing_path: str, name: str, items: list[dict], g
             "AverageBpm": f"{float(it['bpm']):.2f}" if it.get("bpm") else "0.00", "DateAdded": today,
             "BitRate": str(it.get("bitrate") or 0), "Tonality": it.get("key") or "",
             "Comments": it.get("comment") or "",
-            "Location": "file://localhost" + quote(it["path"], safe="/()[]!,'=+$@;:-_.~"),
+            "Location": to_location(it["path"]),
         })
         id_by_path[it["path"]] = str(max_id)
-        by_loc[it["path"]] = str(max_id)
+        by_loc[nfc(it["path"])] = str(max_id)
     coll.set("Entries", str(len(coll.findall("TRACK"))))
     rootnode = pls.find("NODE")
     if rootnode is None:

@@ -64,6 +64,8 @@ main{display:grid;grid-template-columns:minmax(300px,1.05fr) minmax(360px,1.6fr)
 .cand .name b{font-weight:600}
 .cand .ver{color:var(--accent);font-size:12.5px;margin-left:6px}
 .cand .meta{display:flex;flex-wrap:wrap;gap:6px 12px;color:var(--muted);font-size:12px;margin-top:3px;font-family:var(--mono)}
+.cand .meta .plays{color:var(--ok)}
+.cand .meta .why{color:var(--accent)}
 .cand .meta .file{font-family:inherit;color:#6f7581;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cand .right{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
 .score{font-family:var(--mono);font-size:11px;color:var(--muted)}
@@ -200,7 +202,7 @@ Everywhere by Fleetwood Mac
       <span class="tot" id="reqstats" style="display:none"></span>
       <button class="ghost" id="btnNewList">New list</button>
       <button class="ghost" id="btnEditList" title="Go back to the pasted text and add or remove lines">Edit list</button>
-      <button id="btnAutoAdd" title="Add the top candidate for every song with an exact match">Add all exact matches</button>
+      <button id="btnAutoAdd" title="For every song not yet in the playlist: your usual pick, else the version you've played most in rekordbox, else the DJ Beats version, else an exact match">Auto-pick</button>
       <div class="missingbar" id="missingbar">
         <span class="hint">Missing songs:</span>
         <button id="btnRecheck" class="primary" title="Search the library again for just the missing songs — use after buying tracks and rescanning">Re-check missing</button>
@@ -256,9 +258,14 @@ Everywhere by Fleetwood Mac
   <div id="upState" class="hint" style="min-height:20px"></div>
   <div id="upNotes" class="hint" style="white-space:pre-wrap;max-height:160px;overflow:auto;margin-top:6px;display:none;border:1px solid var(--line);border-radius:8px;padding:8px 10px"></div>
   <div class="bar" id="upBar" style="width:100%;margin-top:10px"><i></i></div>
-  <details style="margin-top:12px"><summary class="hint">rekordbox xml</summary>
-    <div class="hint" style="margin-top:6px">Leave blank and each export writes its own .xml in the playlists folder. Or point this at the rekordbox xml file you already use (Preferences → Advanced → Database → rekordbox xml) and Slipbeats will add its folder into that file instead, keeping everything else in it (a .bak backup is written each time).</div>
-    <div class="row"><input id="rbxml" placeholder="/Users/you/Documents/rekordbox.xml"><button id="btnRbPick">Choose…</button><button id="btnRbSave">Save</button></div>
+  <details id="playsBox" style="margin-top:12px"><summary class="hint">rekordbox play counts <span id="playsSummary"></span></summary>
+    <div class="hint" style="margin-top:6px">Auto-pick prefers the version you play most. In rekordbox: <b>File → Export Collection in xml format</b>, then choose that file here. Slipbeats only reads it. Export again whenever you want fresher counts — Slipbeats notices the newer file and re-reads it (a big library takes 10–20 seconds).</div>
+    <div class="row"><input id="rbcoll" placeholder="/Users/you/Downloads/rekordbox.xml"><button id="btnCollPick">Choose…</button><button id="btnCollSave">Use this file</button></div>
+    <div class="hint" id="playsState" style="margin-top:6px;min-height:18px"></div>
+  </details>
+  <details style="margin-top:12px"><summary class="hint">rekordbox xml export</summary>
+    <div class="hint" style="margin-top:6px">Every <b>Export for rekordbox</b> goes into one file, <code id="rbdefault">Slipbeats Playlists/Slipbeats.xml</code>, so rekordbox only needs pointing at it once: <b>Preferences → Advanced → Database → rekordbox xml</b> → choose that file, and tick <b>rekordbox xml</b> under <b>Preferences → View → Layout</b>. After each export, refresh the <i>rekordbox xml</i> tree in the sidebar and right-click the playlist → <b>Import Playlist</b>. To use a different xml file instead, set it here (a .bak backup is written each time).</div>
+    <div class="row"><input id="rbxml" placeholder="(blank = Slipbeats.xml in the playlists folder)"><button id="btnRbPick">Choose…</button><button id="btnRbSave">Save</button></div>
   </details>
   <details id="upSetup" style="margin-top:12px"><summary class="hint">Update source (GitHub)</summary>
     <div class="hint" style="margin-top:6px">Updates come from the GitHub Releases of your repo. For a private repo, create a fine-grained token at <b>github.com/settings/personal-access-tokens</b> → Generate new token → Repository access: <i>only this repo</i> → Permissions → Contents: <b>Read-only</b>. Paste it here once.</div>
@@ -331,7 +338,9 @@ async function refreshStatus(){
       if(scanTimer){clearInterval(scanTimer);scanTimer=null;toast(`Scan finished: ${sc.added} added, ${sc.updated} updated, ${sc.removed} missing`);
         if(sc.added>0&&S.requests.some(isMissing)){setTimeout(()=>{if(confirm(`${sc.added} new file${sc.added===1?'':'s'} indexed. Re-check the missing songs against them now?`))recheckMissing()},400)}}}
     if(sc.error)toast('Scan error: '+sc.error,true);
-    S.roots=st.roots;S.exportDir=st.export_dir;
+    S.roots=st.roots;S.exportDir=st.export_dir;PLAYS=st.plays||{};renderPlays();
+    if(PLAYS.running&&!playsTimer)playsTimer=setInterval(refreshStatus,1500);
+    if(!PLAYS.running&&playsTimer){clearInterval(playsTimer);playsTimer=null;if(PLAYS.error)toast('Play counts: '+PLAYS.error,true);else if(PLAYS.last)toast(`Play counts loaded: ${PLAYS.last.matched.toLocaleString('en-GB')} played tracks`)}
     if(!st.roots.length&&!$('#dlgFolders').open)openFolders();
   }catch(e){$('#libcount').textContent='Server not reachable';}
 }
@@ -379,11 +388,14 @@ $('#btnMatch').onclick=async()=>{
     if(S.spTracks){const byKey=new Map(S.spTracks.map(t=>[(t.artist+'|'+t.title).toLowerCase(),t.uri]));S.requests.forEach(r=>{const u=byKey.get((r.request.artist+'|'+r.request.title).toLowerCase());if(u)r.request.uri=u})}
     // pre-select remembered preferences
     S.requests.forEach(r=>{const k=r.candidates.findIndex(c=>c.track.id===r.preferred_track_id);if(k>0){const [c]=r.candidates.splice(k,1);r.candidates.unshift(c)}if(k>=0){r.candidates[0].notes=[...(r.candidates[0].notes||[]),'your usual pick']}});
+    S.requests.forEach(markAutoPick);
+    const fresh=!S.playlist.length;
     $('#inputpane').style.display='none';$('#reqfoot').style.display='flex';$('#filters').style.display='flex';S.filter='all';
     if(S.sourceName&&!$('#plname').value.trim())$('#plname').value=S.sourceName;
     renderRequests();selectRequest(visibleIdx()[0]??0);markDirty();
     const found=S.requests.filter(r=>r.status!=='not_found').length;
-    toast(`${found} of ${S.requests.length} songs have candidates in your library`);
+    if(fresh){const msg=autoPick();toast(`${found} of ${S.requests.length} songs have candidates in your library. ${msg}`)}
+    else toast(`${found} of ${S.requests.length} songs have candidates in your library`);
   }catch(e){toast(e.message,true)}finally{$('#btnMatch').disabled=false;$('#btnMatch').textContent='Match against library'}
 };
 $('#btnClear').onclick=()=>{$('#pltext').value=''};
@@ -396,7 +408,21 @@ $('#pltext').addEventListener('drop',e=>{e.preventDefault();$('#pltext').style.b
 function newList(){$('#inputpane').style.display='block';$('#reqfoot').style.display='none';$('#filters').style.display='none';S.requests=[];S.sel=-1;S.playlist=[];S.playlistId=null;S.sourceName='';S.sections=[];$('#pltext').value='';$('#spurl').value='';$('#plname').value=`Set ${new Date().toLocaleDateString('en-GB').replace(/\//g,'-')}`;renderRequests();renderPlaylist();$('#candlist').innerHTML='<div class="pad hint">Paste a new list on the left.</div>';$('#savestate').textContent=''}
 $('#btnNewList').onclick=()=>{if(S.playlist.length||S.requests.length){if(!confirm('Start a new list? The current one is saved and stays in Saved playlists.'))return}newList()};
 $('#btnEditList').onclick=()=>{$('#inputpane').style.display='block';$('#inputpane').scrollIntoView({block:'start'});$('#pltext').focus()};
-$('#btnAutoAdd').onclick=()=>{let n=0;S.requests.forEach((r,i)=>{if(r.status==='exact'&&!r.chosen.length){const c=r.candidates[0];if(addToPlaylist(c.track,i,true))n++}});renderRequests();renderPlaylist();renderCands();markDirty();toast(`Added ${n} tracks`)};
+// ---------------- auto-pick ----------------
+const WHY={usual:'your usual pick',plays:'most played',djbeats:'DJ Beats',best:'exact match'};
+function markAutoPick(r){(r.candidates||[]).forEach(c=>{delete c.why});const a=r.auto_pick;if(!a)return;
+  const k=r.candidates.findIndex(c=>c.track.id===a.track_id);if(k<0)return;
+  if(k>0){const [c]=r.candidates.splice(k,1);r.candidates.unshift(c)}
+  r.candidates[0].why=a.reason==='plays'?`played ${a.plays}×`:WHY[a.reason]}
+function autoPick(){syncChosen();const n={usual:0,plays:0,djbeats:0,best:0};let tot=0;
+  S.requests.forEach((r,i)=>{if(r.duplicate||r.chosen.length||r.inPlaylist||isMissing(r)||!r.auto_pick)return;
+    const c=r.candidates.find(c=>c.track.id===r.auto_pick.track_id);if(!c)return;
+    if(addToPlaylist(c.track,i,true,true)){n[r.auto_pick.reason]++;tot++}});
+  renderRequests();renderPlaylist();renderCands();markDirty();
+  if(!tot)return 'Nothing left to auto-pick.';
+  const parts=[n.usual&&`${n.usual} your usual`,n.plays&&`${n.plays} most played`,n.djbeats&&`${n.djbeats} DJ Beats`,n.best&&`${n.best} exact match`].filter(Boolean);
+  return `Auto-picked ${tot}: ${parts.join(', ')}.`}
+$('#btnAutoAdd').onclick=()=>toast(autoPick());
 
 // A song counts as missing when nothing was found, or only a weak "possible" was found and you didn't add it,
 // unless you've overridden it with Mark as missing / not missing.
@@ -472,7 +498,7 @@ async function recheckMissing(){
   try{
     for(const [r,i] of miss){
       const res=await api.post('/api/match_one',{artist:r.request.artist,title:r.request.title,duration_ms:r.request.duration_ms,limit:12});
-      r.candidates=res.candidates;const was=r.status;r.status=res.status;
+      r.candidates=res.candidates;r.auto_pick=res.auto_pick;markAutoPick(r);const was=r.status;r.status=res.status;
       if(r.status==='exact'||r.status==='likely'){if(was!==r.status)found++;r.forceMissing=undefined}
     }
     renderRequests();if(S.sel>=0)selectRequest(S.sel);markDirty();
@@ -512,7 +538,7 @@ function candRow(c,idx){
   const dd=c.duration_diff_s!=null?`<span title="Length vs requested">${c.duration_diff_s>0?'+':''}${c.duration_diff_s}s</span>`:'';
   d.innerHTML=`<button class="play ${playing?'on':''}" title="Play / pause">${playing&&!audio.paused?'❚❚':'▶'}</button>
     <div class="info"><div class="name"><b>${esc(t.artist)}</b> – ${esc(t.title)}${t.version?`<span class="ver">${esc(t.version)}</span>`:''}</div>
-    <div class="meta">${t.bpm?`<span>${t.bpm} BPM</span>`:''}${t.key?`<span>${esc(t.key)}</span>`:''}<span>${fmt(t.duration_ms)}</span>${dd}${t.bitrate?`<span>${t.bitrate}k ${esc((t.filename.split('.').pop()||'').toUpperCase())}</span>`:''}${t.year?`<span>${esc(t.year)}</span>`:''}${t.energy?`<span>E${t.energy}</span>`:''}${notes.length?`<span style="color:var(--accent)">${esc(notes.join(' · '))}</span>`:''}<span class="file" title="${esc(t.rel_path)}">${esc(t.filename)}</span></div></div>
+    <div class="meta">${t.bpm?`<span>${t.bpm} BPM</span>`:''}${t.key?`<span>${esc(t.key)}</span>`:''}<span>${fmt(t.duration_ms)}</span>${dd}${t.bitrate?`<span>${t.bitrate}k ${esc((t.filename.split('.').pop()||'').toUpperCase())}</span>`:''}${t.year?`<span>${esc(t.year)}</span>`:''}${t.energy?`<span>E${t.energy}</span>`:''}${t.plays?`<span class="plays" title="rekordbox play count">▶ ${t.plays} play${t.plays===1?'':'s'}</span>`:''}${c.why?`<span class="why">auto-pick: ${esc(c.why)}</span>`:''}${notes.length?`<span style="color:var(--accent)">${esc(notes.join(' · '))}</span>`:''}<span class="file" title="${esc(t.rel_path)}">${esc(t.filename)}</span></div></div>
     <div class="right">${c.tier?`<span class="pill ${c.tier}">${c.tier}</span>`:''}<span class="score">${c.score!=null?Math.round(c.score)+'%':''}</span><button class="add ${added?'on':''}">${added?'✓ Added':'Add'}</button></div>`;
   d.querySelector('.play').onclick=e=>{e.stopPropagation();togglePlay(t)};
   d.querySelector('.add').onclick=e=>{e.stopPropagation();if(added)removeFromPlaylist(t.id);else addToPlaylist(t,S.sel);renderRequests();renderPlaylist();renderCands();markDirty()};
@@ -537,13 +563,14 @@ async function doSearch(){const q=$('#search').value.trim();if(!q)return;try{con
 $('#btnSearch').onclick=doSearch;$('#search').addEventListener('keydown',e=>{if(e.key==='Enter')doSearch()});
 
 // ---------------- playlist ----------------
-function addToPlaylist(t,reqIdx,quiet){
+function addToPlaylist(t,reqIdx,quiet,auto){
   if(trackById(t.id)){if(!quiet)toast('Already in the playlist');return false}
   S.playlist.push({...t,reqIdx,reqKey:(reqIdx>=0&&S.requests[reqIdx])?reqKey(S.requests[reqIdx]):null});
   if(reqIdx>=0&&S.requests[reqIdx]){const r=S.requests[reqIdx];if(!r.chosen.includes(t.id))r.chosen.push(t.id);
     // a file picked via search becomes a candidate of the selected song, so it stays attributed to it
     if(!(r.candidates||[]).some(c=>c.track.id===t.id)){r.candidates=[{track:t,score:100,tier:'exact',notes:['picked by you'],swapped:false},...(r.candidates||[])];if(r.status==='not_found'||r.status==='possible')r.status='exact';r.forceMissing=undefined;if(S.candMode==='match'&&S.sel===reqIdx)S.cands=r.candidates}
-    api.post('/api/choose',{artist:r.request.artist,title:r.request.title,track_id:t.id}).catch(()=>{})}
+    // auto-picks aren't remembered as your choice, so play counts keep deciding until you pick by hand
+    if(!auto)api.post('/api/choose',{artist:r.request.artist,title:r.request.title,track_id:t.id}).catch(()=>{})}
   return true;
 }
 function removeFromPlaylist(id){S.playlist=S.playlist.filter(x=>x.id!==id);S.requests.forEach(r=>{r.chosen=r.chosen.filter(c=>c!==id)})}
@@ -601,7 +628,8 @@ async function exportPl(format){
   const groups=playlistGroups();
   try{const j=await api.post('/api/export',{name,track_ids:S.playlist.map(t=>t.id),format,groups,merge_path:SETTINGS.rekordbox_xml||''});
     const gtxt=j.groups&&j.groups.length?` Split into ${j.groups.join(', ')}${format==='xml'?' inside a "'+name+'" folder':''}.`:'';
-    toast(`Exported ${j.count} tracks → ${j.written[0]}${j.written.length>1?' (+'+(j.written.length-1)+' more)':''}.${gtxt} In rekordbox: File → Import → Import Playlist (M3U8) or Preferences → Advanced → Database → rekordbox xml.`);}catch(e){toast(e.message,true)}
+    if(format==='xml')toast(`Exported ${j.count} tracks into ${j.written[0]}.${gtxt} In rekordbox: refresh the rekordbox xml tree in the sidebar, then right-click "${name}" → Import Playlist. (First time: point Preferences → Advanced → Database → rekordbox xml at that file.)`);
+    else toast(`Exported ${j.count} tracks → ${j.written[0]}${j.written.length>1?' (+'+(j.written.length-1)+' more)':''}.${gtxt} In rekordbox: File → Import → Import Playlist.`);}catch(e){toast(e.message,true)}
 }
 function sortByType(){const order=groupOrder();const rank=e=>{const i=order.indexOf(entryGroup(e));return i<0?order.length:i};
   S.playlist=S.playlist.map((e,i)=>[e,i]).sort((a,b)=>rank(a[0])-rank(b[0])||a[1]-b[1]).map(x=>x[0]);renderPlaylist();markDirty();toast('Sorted by section: '+groupOrder().filter(l=>S.playlist.some(e=>entryGroup(e)===l)).join(' → '))}
@@ -656,8 +684,17 @@ function renderUpdate(){
   inst.style.display=(l&&l.newer&&UP.can_install&&l.asset_url&&(UP.phase==='idle'||UP.phase==='error'))?'':'none';
 }
 let SETTINGS={};async function loadSettings(){try{SETTINGS=await api.get('/api/settings')}catch(e){SETTINGS={}}$('#rbxml').value=SETTINGS.rekordbox_xml||''}
-async function openAbout(){await upStatus();renderUpdate();await loadSettings();$('#dlgAbout').showModal()}
-$('#btnRbSave').onclick=async()=>{try{SETTINGS=await api.post('/api/settings',{rekordbox_xml:$('#rbxml').value.trim()});toast(SETTINGS.rekordbox_xml?'Exports will merge into '+SETTINGS.rekordbox_xml:'Exports will write their own xml files')}catch(e){toast(e.message,true)}};
+async function openAbout(){await upStatus();renderUpdate();await loadSettings();await refreshStatus();if(S.exportDir)$('#rbdefault').textContent=S.exportDir+'/Slipbeats.xml';$('#dlgAbout').showModal()}
+$('#btnRbSave').onclick=async()=>{try{SETTINGS=await api.post('/api/settings',{rekordbox_xml:$('#rbxml').value.trim()});toast(SETTINGS.rekordbox_xml?'Exports will go into '+SETTINGS.rekordbox_xml:'Exports will go into Slipbeats.xml in the playlists folder')}catch(e){toast(e.message,true)}};
+var PLAYS={},playsTimer=null;
+function renderPlays(){const el=$('#playsState');if(!el)return;const L=PLAYS.last;
+  if(document.activeElement!==$('#rbcoll'))$('#rbcoll').value=PLAYS.path||'';
+  $('#playsSummary').textContent=PLAYS.running?'· reading…':L?`· ${L.matched.toLocaleString('en-GB')} played tracks`:'· not set';
+  el.style.color=PLAYS.error?'var(--bad)':'';
+  el.textContent=PLAYS.error?PLAYS.error:PLAYS.running?'Reading the collection export…':L?`${L.tracks.toLocaleString('en-GB')} tracks in the export, ${L.played.toLocaleString('en-GB')} played, ${L.matched.toLocaleString('en-GB')} matched to your library${L.unmatched_played?` (${L.unmatched_played.toLocaleString('en-GB')} played files not in the index)`:''} · read ${new Date(L.imported_at*1000).toLocaleString('en-GB',{dateStyle:'medium',timeStyle:'short'})}`:'No play counts yet — auto-pick falls back to DJ Beats versions and exact matches.';
+  if(!PLAYS.path&&!PLAYS.running)$('#playsBox').open=true}
+$('#btnCollSave').onclick=async()=>{try{PLAYS=await api.post('/api/rekordbox/collection',{path:$('#rbcoll').value.trim()});renderPlays();if(PLAYS.running&&!playsTimer)playsTimer=setInterval(refreshStatus,1500);if(!PLAYS.path)toast('Play counts cleared')}catch(e){toast(e.message,true)}};
+$('#btnCollPick').onclick=async()=>{if(!(window.pywebview&&window.pywebview.api))return toast('Type the path — the file chooser only works in the Mac app',true);const p=await window.pywebview.api.pick_file();if(p){$('#rbcoll').value=p;$('#btnCollSave').click()}};
 $('#btnRbPick').onclick=async()=>{if(!(window.pywebview&&window.pywebview.api))return toast('Type the path — the file chooser only works in the Mac app',true);const p=await window.pywebview.api.pick_file();if(p){$('#rbxml').value=p;$('#btnRbSave').click()}};
 $('#btnAbout').onclick=openAbout;$('#btnUpdateAvail').onclick=openAbout;$('#btnCloseAbout').onclick=()=>$('#dlgAbout').close();
 $('#btnUpSave').onclick=async()=>{try{UP=await api.post('/api/update/config',{repo:$('#upRepo').value,token:$('#upToken').value.trim()||null});$('#upToken').value='';toast('Saved');renderUpdate()}catch(e){toast(e.message,true)}};

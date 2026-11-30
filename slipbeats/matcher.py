@@ -59,6 +59,7 @@ class Track:
     filename: str
     rel_path: str
     root_id: int
+    plays: int = 0                  # rekordbox play count, 0 when unknown
     all_artist_keys: list = field(default_factory=list)
 
 
@@ -75,7 +76,8 @@ class Library:
         self.reload()
 
     def reload(self):
-        rows = self.con.execute("SELECT * FROM tracks WHERE missing=0").fetchall()
+        rows = self.con.execute("SELECT t.*, COALESCE(p.plays, 0) AS plays FROM tracks t "
+                                "LEFT JOIN rb_plays p ON p.track_id=t.id WHERE t.missing=0").fetchall()
         self.tracks = []
         for r in rows:
             feats = json.loads(r["featured_keys"] or "[]")
@@ -87,6 +89,7 @@ class Library:
                 bpm=r["bpm"], musical_key=r["musical_key"], energy=r["energy"], genre=r["genre"],
                 year=r["year"], duration_ms=r["duration_ms"], bitrate=r["bitrate"],
                 filename=r["filename"], rel_path=r["rel_path"], root_id=r["root_id"],
+                plays=r["plays"] or 0,
             )
             t.all_artist_keys = [t.primary_artist_key] + feats if t.primary_artist_key else feats
             self.tracks.append(t)
@@ -233,6 +236,47 @@ class Library:
         return [dict(track=track_to_dict(t), score=s) for s, t in scored[:limit]]
 
 
+DJ_BEATS = re.compile(r"\bdj\s*beats\b", re.I)
+
+
+def is_dj_beats(track: dict) -> bool:
+    return bool(DJ_BEATS.search(" ".join(str(track.get(k) or "") for k in ("filename", "version", "title"))))
+
+
+def auto_pick(result: dict, preferred_track_id: int | None = None) -> dict | None:
+    """Choose one version for a matched request, the way Roy picks by hand:
+    1. the version he picked for this song before in Slipbeats;
+    2. otherwise the version he has played most in rekordbox (ties: better match);
+    3. never played → the DJ Beats version (best-matching one if several);
+    4. otherwise the top candidate, but only when it is an exact match.
+    Steps 2–3 only consider exact/likely matches, so a much-played track never stands in for a
+    different song. When the request names a version (remix, edit…), only candidates that carry
+    that version are eligible for steps 2–3, if any do."""
+    cands = [c for c in result.get("candidates") or [] if c.get("tier") != "weak"]
+    if not cands:
+        return None
+    if preferred_track_id is not None:
+        for c in cands:
+            if c["track"]["id"] == preferred_track_id:
+                return dict(track_id=preferred_track_id, reason="usual")
+    pool = [c for c in cands if c.get("tier") in ("exact", "likely")]
+    if result.get("request", {}).get("version"):
+        vm = [c for c in pool if "version match" in (c.get("notes") or [])]
+        if vm:
+            pool = vm
+    played = [c for c in pool if (c["track"].get("plays") or 0) > 0]
+    if played:
+        best = max(played, key=lambda c: (c["track"]["plays"], c["score"]))
+        return dict(track_id=best["track"]["id"], reason="plays", plays=best["track"]["plays"])
+    djb = [c for c in pool if is_dj_beats(c["track"])]
+    if djb:
+        best = max(djb, key=lambda c: c["score"])
+        return dict(track_id=best["track"]["id"], reason="djbeats")
+    if cands[0].get("tier") == "exact":
+        return dict(track_id=cands[0]["track"]["id"], reason="best")
+    return None
+
+
 def tier_for(score: float) -> str:
     for th, name in TIERS:
         if score >= th:
@@ -245,7 +289,7 @@ def track_to_dict(t: Track) -> dict:
         id=t.id, artist=t.artist, title=t.title, version=t.version, bpm=t.bpm,
         key=t.musical_key, energy=t.energy, genre=t.genre, year=t.year,
         duration_ms=t.duration_ms, bitrate=t.bitrate, filename=t.filename,
-        rel_path=t.rel_path, root_id=t.root_id,
+        rel_path=t.rel_path, root_id=t.root_id, plays=t.plays,
     )
 
 

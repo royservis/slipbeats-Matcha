@@ -26,21 +26,26 @@ The index lives in `~/.slipbeats/library.db`. Exports go to `~/Slipbeats Playlis
 - Each song is marked **exact / likely / possible / not found**. Click a song to see every version in your library (middle column). Weak matches are folded away at the bottom.
 - **Versions** (middle): ▶ to audition, **0:45 / 1:30 / mid** buttons jump into the track so you can identify the version without sitting through the intro. **Add** puts it in the playlist — you can add several versions of the same song. The search box searches the whole library when the matcher misses.
 - Keyboard: ↑↓ move between versions, ←→ between songs, **space** play/pause, **enter** add/remove, **j / l** skip back/forward 10 s.
+- **Auto-pick**: straight after matching a new list, Slipbeats fills the playlist with one version per song: the version you picked for that song before → otherwise the one you've **played most in rekordbox** → never played → the **DJ Beats** version → otherwise the top candidate if it's an exact match. Play counts and DJ Beats only count among exact/likely matches, and if the request names a version (Extended, a remix…) only versions that carry it are considered. Each pick says why ("played 54×", "DJ Beats"); audition the others and swap as usual. Auto-picks aren't remembered as your choice — picking by hand is. The **Auto-pick** button under the song list re-runs it for anything not yet in the playlist.
 - **Playlist** (right): drag to reorder, ✕ to remove, **Save** keeps it inside Slipbeats. Slipbeats remembers which version you picked for a song and floats it to the top next time ("your usual pick").
 
 ## Sections (sub-playlists)
 
 Every playlist track can sit in a **section** — click the small badge under the artist (it shows the request type until you set one) to pick or create one, e.g. `Must play · before 7:30`. **Sections…** in the playlist footer offers *Suggest from client notes* (turns "not after 7:30pm", "after 10pm", "last song", "first dance" into sections automatically), bulk-assigning the tracks in the current song filter, or all tracks. **Sort by section** orders the playlist by them. On export, each section becomes its own playlist inside a folder (rekordbox xml) or its own `.m3u8`.
 
+## rekordbox play counts
+
+In rekordbox on the machine you DJ from: **File → Export Collection in xml format**. In Slipbeats: version number → *rekordbox play counts* → choose that file. Slipbeats streams it (a 48k-track export is ~500 MB and takes 10–20 s), matches each track to the index by path — or by file name + size if rekordbox knows it elsewhere — and stores only the counts. Re-export whenever you like; Slipbeats sees the newer file and re-reads it. It never writes to that file or to rekordbox's database.
+
 ## Getting it into rekordbox
 
 **Export M3U8** → in rekordbox: *File → Import → Import Playlist*, choose the `.m3u8`. Simplest route.
 
-**Export for rekordbox** (XML) → in rekordbox: *Preferences → Advanced → Database → rekordbox xml* → point it at the `.xml` (enable the *rekordbox xml* node under *Preferences → View → Layout* if it is hidden). It appears in the tree view; right-click the playlist → *Import Playlist*. Carries order and basic track info.
+**Export for rekordbox** (XML) → every export goes into one file, `~/Slipbeats Playlists/Slipbeats.xml` (same-named playlists are replaced). Once: in rekordbox *Preferences → Advanced → Database → rekordbox xml* → choose that file, and tick *rekordbox xml* under *Preferences → View → Layout*. After each export: refresh the *rekordbox xml* tree in the sidebar, right-click the playlist → *Import Playlist*. Carries order, sections as sub-playlists, and basic track info. Locations are written exactly as rekordbox writes them (NFC Unicode, same %-escaping), so it recognises files already in your collection. (Before v0.7 each export wrote its own `<name>.xml`, so rekordbox kept reading whichever file it was first pointed at.)
 
 Both reference your existing files by absolute path. Slipbeats never writes into the rekordbox database itself.
 
-If you already keep a rekordbox xml you import from, set it under the version number → *rekordbox xml*: exports then add/replace a Slipbeats folder inside that file (backup written as `.bak`) instead of writing a separate one, so nothing you have in it is lost.
+To use a different xml file, set it under the version number → *rekordbox xml export* (a `.bak` backup is written each time). Don't point it at the collection export used for play counts — Slipbeats refuses that.
 
 ## Spotify (optional, one-off setup)
 
