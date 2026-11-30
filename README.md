@@ -47,7 +47,13 @@ Both reference your existing files by absolute path. Slipbeats never writes into
 
 To use a different xml file, set it under the version number → *rekordbox xml export* (a `.bak` backup is written each time). Don't point it at the collection export used for play counts — Slipbeats refuses that.
 
-## Spotify (optional, one-off setup)
+## Spotify links
+
+Paste any public `open.spotify.com/playlist/…` or album link and press **Fetch** — no setup needed. Slipbeats reads Spotify's public embed page, which works for playlists you don't own and for Spotify's own editorial playlists. Its one limit: it stops at about 100 tracks. If you've also connected Spotify (below), Slipbeats reads playlists you own in full through the API, and for anything else it checks the real track count and tells you outright when the list was cut short ("100 of 147 — 47 missing").
+
+## Spotify login (optional, one-off setup)
+
+Only needed for full-length playlists you own and for **Missing songs → Spotify playlist**.
 
 Spotify requires every integration to be registered, even a private one, and since 2026 a personal "development mode" app needs a Premium account and allows up to five users. That's fine for you.
 

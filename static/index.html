@@ -726,9 +726,8 @@ $('#btnSpCheck').onclick=async()=>{const b=$('#btnSpCheck'),out=$('#spdiag');b.d
   }catch(e){out.innerHTML=`<span style="color:#e2504a">${esc(e.message)}</span>`}
   finally{b.disabled=false;b.textContent='Check setup'}};
 $('#btnSpFetch').onclick=async()=>{const url=$('#spurl').value.trim();if(!url)return;
-  const st=await spStatus();if(!st.connected){openSpotify();return toast('Connect Spotify first — one-off setup, then links just work',true)}
   $('#btnSpFetch').disabled=true;$('#btnSpFetch').textContent='Fetching…';
-  try{const j=await api.post('/api/spotify/playlist',{url});$('#pltext').value=j.text;S.sourceName=j.name;S.spTracks=j.tracks;toast(`${j.tracks.length} tracks from "${j.name}" — now press Match`);}
+  try{const j=await api.post('/api/spotify/playlist',{url});$('#pltext').value=j.text;S.sourceName=j.name;S.spTracks=j.tracks;if(j.note)toast(`${j.tracks.length} tracks from "${j.name}". ${j.note}`,true);else toast(`${j.tracks.length} tracks from "${j.name}" — now press Match`);}
   catch(e){toast(e.message,true)}finally{$('#btnSpFetch').disabled=false;$('#btnSpFetch').textContent='Fetch'}};
 $('#spurl').addEventListener('keydown',e=>{if(e.key==='Enter')$('#btnSpFetch').click()});
 $('#spurl').addEventListener('paste',()=>setTimeout(()=>{if(/open\.spotify\.com|spotify:/.test($('#spurl').value))$('#btnSpFetch').click()},50));

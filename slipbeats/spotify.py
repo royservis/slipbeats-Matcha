@@ -53,6 +53,40 @@ def _open(req, timeout=30):
     return urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX)
 
 
+def parse_embed_data(data) -> dict:
+    """Pull (name, tracks) out of the embed page's __NEXT_DATA__ JSON without depending on its exact path."""
+    best: list = []
+    name = None
+
+    def walk(o):
+        nonlocal best, name
+        if isinstance(o, dict):
+            if name is None and o.get("type") in ("playlist", "album") and isinstance(o.get("name"), str):
+                name = o["name"]
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            hits = [x for x in o if isinstance(x, dict) and str(x.get("uri", "")).startswith("spotify:track:")]
+            if len(hits) > len(best):
+                best = hits
+            for v in o:
+                walk(v)
+    walk(data)
+    if not best:
+        raise SpotifyError("Spotify's public page didn't include a track list for that link. If it's a private "
+                           "playlist, make it public or paste the songs as text.")
+    tracks = []
+    for t in best:
+        title = t.get("title") or t.get("name") or ""
+        artist = t.get("subtitle")
+        if not artist and isinstance(t.get("artists"), list):
+            artist = ", ".join(a.get("name", "") for a in t["artists"] if isinstance(a, dict))
+        dur = t.get("duration") if t.get("duration") is not None else t.get("duration_ms")
+        tracks.append(dict(title=title, artist=(artist or "").replace("\u00a0", " "),
+                           duration_ms=int(dur) if isinstance(dur, (int, float)) else None, uri=t.get("uri")))
+    return dict(name=name or "Spotify playlist", tracks=[t for t in tracks if t["title"]])
+
+
 class Spotify:
     def __init__(self, store: Path):
         self.store = store
@@ -279,11 +313,78 @@ class Spotify:
             return m.group(1), m.group(2)
         return None
 
+    # ----- public embed page (no login, no ownership rule) -----
+    @staticmethod
+    def public_tracks(kind: str, sid: str) -> dict:
+        """Read a playlist/album from Spotify's public embed page — what any website gets when it embeds
+        one. No login and no Development Mode ownership rule, so it works for playlists you don't own and
+        for Spotify's editorial playlists. Undocumented: the data lives in the page's __NEXT_DATA__ JSON,
+        so this looks for the track list by shape (entries with a spotify:track: uri) rather than by exact
+        path. Long playlists come back cut at about 100 tracks with no total, hence the reconciliation in
+        fetch_tracks()."""
+        url = f"https://open.spotify.com/embed/{kind}/{sid}"
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+                          "Version/17.0 Safari/605.1.15",
+            "Accept-Language": "en-GB,en;q=0.9"})
+        try:
+            with _open(req) as r:
+                html = r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise SpotifyError("Spotify says that link doesn't exist, or the playlist is private.") from None
+            raise SpotifyError(f"Spotify's public page answered {e.code}.") from None
+        except urllib.error.URLError as e:
+            raise SpotifyError(f"Could not reach Spotify: {e.reason}") from None
+        m = re.search(r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
+        if not m:
+            raise SpotifyError("Spotify's public playlist page has changed shape and Slipbeats can't read it any "
+                               "more. Paste the song list as text for now.")
+        data = json.loads(m.group(1))
+        return parse_embed_data(data)
+
+    def _playlist_total(self, sid: str) -> int | None:
+        """Track count from playlist metadata (allowed in Development Mode even for playlists you don't own)."""
+        if not self.connected:
+            return None
+        try:
+            meta = self.api("GET", f"/playlists/{sid}", params={"fields": "tracks(total)"})
+            return (meta.get("tracks") or {}).get("total")
+        except SpotifyError:
+            try:
+                meta = self.api("GET", f"/playlists/{sid}", params={"fields": "items(total)"})
+                return (meta.get("items") or {}).get("total")
+            except SpotifyError:
+                return None
+
     def fetch_tracks(self, url: str) -> dict:
         p = self.parse_url(url)
         if not p:
             raise SpotifyError("That doesn't look like a Spotify playlist or album link")
         kind, sid = p
+        api_error = None
+        if self.connected:
+            try:
+                res = self._fetch_tracks_api(kind, sid)
+                res.update(source="api", note="")
+                return res
+            except SpotifyError as e:
+                api_error = str(e)
+        res = self.public_tracks(kind, sid)
+        n = len(res["tracks"])
+        total = self._playlist_total(sid) if kind == "playlist" else None
+        note = ""
+        if total and total > n:
+            note = (f"Only {n} of {total} tracks came through — Spotify's public page stops at about 100, so "
+                    f"{total - n} are missing from this list. Add the rest as text, or copy the tracks into a "
+                    "playlist you own (⌘A → right-click → Add to playlist → New playlist) and paste that link.")
+        elif total is None and n >= 100:
+            note = (f"Got {n} tracks. Spotify's public page stops at about 100 and doesn't say how many there are, "
+                    "so check the playlist length in Spotify.")
+        res.update(source="public", note=note, total=total, api_error=api_error)
+        return res
+
+    def _fetch_tracks_api(self, kind: str, sid: str) -> dict:
         tracks = []
         if kind == "playlist":
             meta = self.api("GET", f"/playlists/{sid}", params={"fields": "name,owner(display_name,id)"})
