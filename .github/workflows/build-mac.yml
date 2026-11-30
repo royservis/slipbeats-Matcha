@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14          # Apple silicon runner → arm64 build for the Mac mini
+    runs-on: macos-15          # Apple silicon runner → arm64 build (macos-14 image retired)
     steps:
       - uses: actions/checkout@v4
 
